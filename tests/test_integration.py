@@ -38,7 +38,7 @@ def handle(request):
     raise AssertionError(str(request.url))
 
 with httpx.Client(transport=httpx.MockTransport(handle)) as client:
-    with patch('httpx.post', side_effect=client.post):
+    with patch('httpx.stream', side_effect=client.stream):
         search = json.loads(web_search_tool('example', 1))
         assert search.get('success'), search
         assert search['data']['web'][0]['url'] == url, search

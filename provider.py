@@ -1,6 +1,8 @@
 """Kagi's Bearer-authenticated Search and Extract APIs for Hermes."""
 
+import json
 import re
+from time import monotonic as _monotonic
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -11,6 +13,13 @@ from agent.web_search_provider import WebSearchProvider
 
 _API = "https://kagi.com/api/v1"
 _KEY = "KAGI_API_KEY"
+_QUERY_BYTES = 8192
+_URL_BYTES = 8192
+_SEARCH_RESPONSE_BYTES = 2 * 1024 * 1024
+_EXTRACT_RESPONSE_BYTES = 8 * 1024 * 1024
+_JSON_DEPTH = 64
+_IO_TIMEOUT = 12.0
+_RESPONSE_BUDGET = 20.0
 
 
 class KagiAPIError(Exception):
@@ -21,8 +30,8 @@ class KagiWebSearchProvider(WebSearchProvider):
     name = "kagi"
     display_name = "Kagi"
 
-    def __init__(self, *, post=None):
-        self._post = post if post is not None else httpx.post
+    def __init__(self, *, stream=None):
+        self._stream = stream if stream is not None else httpx.stream
 
     def is_available(self) -> bool:
         try:
@@ -45,29 +54,49 @@ class KagiWebSearchProvider(WebSearchProvider):
             raise KagiAPIError("Kagi credentials unavailable in this profile.") from None
         if not key:
             raise KagiAPIError(f"{_KEY} is not set. Create a key at https://kagi.com/api/keys.")
+        limit = _SEARCH_RESPONSE_BYTES if operation == "search" else _EXTRACT_RESPONSE_BYTES
+        deadline = _monotonic() + _RESPONSE_BUDGET
+        raw = bytearray()
         try:
-            response = self._post(
-                f"{_API}/{operation}",
-                headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
-                json=payload,
-                timeout=20.0,
-                follow_redirects=False,
-            )
+            with self._stream(
+                "POST", f"{_API}/{operation}",
+                headers={"Authorization": f"Bearer {key}", "Accept": "application/json",
+                         "Accept-Encoding": "identity"},
+                json=payload, timeout=_IO_TIMEOUT, follow_redirects=False,
+            ) as response:
+                _check_deadline(operation, deadline)
+                if not response.is_success:
+                    status = response.status_code
+                    hint = {
+                        401: " Check your Kagi API key.",
+                        403: " Check API access and any key restrictions.",
+                        429: " Rate limit or API usage limit reached.",
+                    }.get(status, "")
+                    raise KagiAPIError(f"Kagi {operation} failed (HTTP {status}).{hint}")
+                # Do not let a compressed chunk expand before its size can be checked.
+                encoding = response.headers.get("Content-Encoding", "identity").strip().lower()
+                if encoding != "identity":
+                    raise KagiAPIError(f"Kagi {operation} returned an unsupported content encoding.")
+                length = response.headers.get("Content-Length", "").strip().lstrip("0")
+                if length.isascii() and length.isdecimal() and (
+                    len(length) > len(str(limit)) or int(length) > limit
+                ):
+                    raise KagiAPIError(f"Kagi {operation} exceeded the response size limit.")
+                for chunk in response.iter_bytes():
+                    _check_deadline(operation, deadline)
+                    if len(chunk) > limit - len(raw):
+                        raise KagiAPIError(f"Kagi {operation} exceeded the response size limit.")
+                    raw.extend(chunk)
+                _check_deadline(operation, deadline)
         except httpx.TimeoutException:
             raise KagiAPIError(f"Kagi {operation} request timed out.") from None
         except httpx.RequestError:
             raise KagiAPIError(f"Kagi {operation} could not reach the API.") from None
-        if not response.is_success:
-            status = response.status_code
-            hint = {
-                401: " Check your Kagi API key.",
-                403: " Check API access and any key restrictions.",
-                429: " Rate limit or API usage limit reached.",
-            }.get(status, "")
-            raise KagiAPIError(f"Kagi {operation} failed (HTTP {status}).{hint}")
         try:
-            body = response.json()
-        except ValueError:
+            body = json.loads(raw.decode("utf-8"), parse_constant=_invalid_constant,
+                              object_pairs_hook=_unique_object)
+            _check_json_depth(body)
+        except (ValueError, RecursionError):
             raise KagiAPIError(f"Kagi {operation} returned invalid JSON.") from None
         if not isinstance(body, dict) or "data" not in body:
             raise KagiAPIError(f"Kagi {operation} returned an unexpected response.")
@@ -76,6 +105,11 @@ class KagiWebSearchProvider(WebSearchProvider):
     def search(self, query: str, limit: int = 5) -> dict[str, Any]:
         if not isinstance(query, str) or not query.strip():
             return {"success": False, "error": "Kagi query must be a non-empty string."}
+        try:
+            if len(query) > _QUERY_BYTES or len(query.encode("utf-8")) > _QUERY_BYTES:
+                return {"success": False, "error": f"Kagi query must be at most {_QUERY_BYTES} UTF-8 bytes."}
+        except UnicodeEncodeError:
+            return {"success": False, "error": "Kagi query must be valid UTF-8."}
         if type(limit) is not int or not 1 <= limit <= 1024:
             return {"success": False, "error": "Kagi limit must be an integer from 1 to 1024."}
         try:
@@ -117,7 +151,7 @@ class KagiWebSearchProvider(WebSearchProvider):
             if _valid_extract_url(url):
                 valid.append(url)
             else:
-                result["error"] = "Kagi Extract requires an HTTPS URL without embedded credentials."
+                result["error"] = f"Kagi Extract requires a valid HTTPS URL without credentials (at most {_URL_BYTES} UTF-8 bytes)."
 
         for start in range(0, len(valid), 10):
             batch = valid[start:start + 10]
@@ -151,9 +185,38 @@ class KagiWebSearchProvider(WebSearchProvider):
         return [results[url].copy() for url in urls]
 
 
+def _check_deadline(operation: str, deadline: float) -> None:
+    if _monotonic() >= deadline:
+        raise KagiAPIError(f"Kagi {operation} exceeded the response deadline.")
+
+
+def _invalid_constant(value: str) -> None:
+    raise ValueError(f"Non-JSON constant: {value}")
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate JSON object key")
+    return obj
+
+
+def _check_json_depth(value: Any, remaining: int = _JSON_DEPTH) -> None:
+    if isinstance(value, (dict, list)):
+        if remaining == 0:
+            raise ValueError("JSON nesting limit exceeded")
+        for child in value.values() if isinstance(value, dict) else value:
+            _check_json_depth(child, remaining - 1)
+
+
 def _valid_extract_url(url: str) -> bool:
     try:
+        if len(url) > _URL_BYTES or len(url.encode("utf-8")) > _URL_BYTES:
+            return False
+        if any(c.isspace() or ord(c) < 32 or c in "\\\x7f" for c in url):
+            return False
         parts = urlsplit(url)
+        port = parts.port  # Access validates syntax and range.
+        return parts.scheme == "https" and bool(parts.hostname) and parts.username is None and port != 0
     except ValueError:
         return False
-    return parts.scheme == "https" and bool(parts.hostname) and parts.username is None
