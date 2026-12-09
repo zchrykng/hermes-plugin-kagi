@@ -1,4 +1,5 @@
 """Exercise real Hermes credential resolution for multiplexed profiles."""
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import tempfile
@@ -23,10 +24,10 @@ class ScopedCredentialsTests(unittest.TestCase):
     def test_scoped_key_is_used_for_both_operations(self):
         self.addCleanup(reset_secret_scope, set_secret_scope({"KAGI_API_KEY": "synthetic-served-key"}))
         post = Mock(side_effect=[
-            httpx.Response(200, json={"data": {"search": []}}),
-            httpx.Response(200, json={"data": []}),
+            nullcontext(httpx.Response(200, json={"data": {"search": []}})),
+            nullcontext(httpx.Response(200, json={"data": []})),
         ])
-        provider = KagiWebSearchProvider(post=post)
+        provider = KagiWebSearchProvider(stream=post)
         self.assertTrue(provider.is_available())
         self.assertTrue(provider.search("example")["success"])
         provider.extract(["https://example.org/"])
@@ -40,7 +41,7 @@ class ScopedCredentialsTests(unittest.TestCase):
                 token = set_secret_scope(scope)
                 try:
                     post = Mock()
-                    provider = KagiWebSearchProvider(post=post)
+                    provider = KagiWebSearchProvider(stream=post)
                     self.assertFalse(provider.is_available())
                     self.assertFalse(provider.search("example")["success"])
                     self.assertIn("error", provider.extract(["https://example.org/"])[0])
@@ -56,7 +57,7 @@ class ScopedCredentialsTests(unittest.TestCase):
             try:
                 os.environ.pop("KAGI_API_KEY", None)
                 post = Mock(side_effect=AssertionError("must not send network requests"))
-                provider = KagiWebSearchProvider(post=post)
+                provider = KagiWebSearchProvider(stream=post)
                 self.assertFalse(provider.is_available())
                 self.assertFalse(provider.search("example")["success"])
                 self.assertIn("error", provider.extract(["https://example.org/"])[0])

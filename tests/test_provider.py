@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import json
 import unittest
 from unittest.mock import patch
@@ -11,7 +12,7 @@ _LOOKUP = f"{PACKAGE_NAME}.provider.get_secret"
 
 class SearchTests(unittest.TestCase):
     def test_invalid_query_or_limit_is_rejected_before_http(self):
-        provider = KagiWebSearchProvider(post=lambda *a, **kw: self.fail("unexpected HTTP call"))
+        provider = KagiWebSearchProvider(stream=lambda *a, **kw: self.fail("unexpected HTTP call"))
         with patch(_LOOKUP, return_value="test-key"):
             for query, limit in [("", 1), (None, 1), ("example", 0), ("example", True)]:
                 with self.subTest(query=query, limit=limit):
@@ -26,14 +27,14 @@ class SearchTests(unittest.TestCase):
 
         with httpx.Client(transport=httpx.MockTransport(handle), follow_redirects=True) as client:
             with patch(_LOOKUP, return_value="test-key"):
-                result = KagiWebSearchProvider(post=client.post).search("example")
+                result = KagiWebSearchProvider(stream=client.stream).search("example")
         self.assertFalse(result["success"])
         self.assertEqual(calls, ["kagi.com"])
 
     def test_error_envelope_is_not_an_empty_success(self):
         response = httpx.Response(200, json={"data": {}, "errors": [{"message": "private detail"}]})
         with patch(_LOOKUP, return_value="test-key"):
-            result = KagiWebSearchProvider(post=lambda *a, **kw: response).search("example")
+            result = KagiWebSearchProvider(stream=lambda *a, **kw: nullcontext(response)).search("example")
         self.assertFalse(result["success"])
         self.assertNotIn("private detail", result["error"])
 
@@ -58,7 +59,7 @@ class SearchTests(unittest.TestCase):
 
         with httpx.Client(transport=httpx.MockTransport(handle)) as client:
             with patch(_LOOKUP, return_value="test-key"):
-                provider = KagiWebSearchProvider(post=client.post)
+                provider = KagiWebSearchProvider(stream=client.stream)
                 self.assertTrue(provider.is_available())
                 result = provider.search("site:example.org example", 2)
         self.assertEqual(result, {"success": True, "data": {"web": [
@@ -68,7 +69,7 @@ class SearchTests(unittest.TestCase):
 
     def test_missing_key_never_calls_http(self):
         with patch(_LOOKUP, return_value=""):
-            provider = KagiWebSearchProvider(post=lambda *a, **kw: self.fail("unexpected HTTP call"))
+            provider = KagiWebSearchProvider(stream=lambda *a, **kw: self.fail("unexpected HTTP call"))
             self.assertFalse(provider.is_available())
             self.assertIn("KAGI_API_KEY", provider.search("example")["error"])
 
@@ -81,7 +82,7 @@ class SearchTests(unittest.TestCase):
 
         with httpx.Client(transport=httpx.MockTransport(handle)) as client:
             with patch(_LOOKUP, return_value="test-key"):
-                result = KagiWebSearchProvider(post=client.post).search("example")
+                result = KagiWebSearchProvider(stream=client.stream).search("example")
         self.assertFalse(result["success"])
         self.assertIn("429", result["error"])
         self.assertNotIn("test-key", result["error"])
@@ -90,5 +91,5 @@ class SearchTests(unittest.TestCase):
     def test_unexpected_response_is_not_reported_as_no_matches(self):
         with httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"data": []}))) as client:
             with patch(_LOOKUP, return_value="test-key"):
-                result = KagiWebSearchProvider(post=client.post).search("example")
+                result = KagiWebSearchProvider(stream=client.stream).search("example")
         self.assertFalse(result["success"])

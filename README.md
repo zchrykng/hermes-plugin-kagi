@@ -21,6 +21,8 @@ Set `KAGI_API_KEY` privately in the selected profile (`hermes config env-path` s
 - The plugin sends the query or requested URLs to Kagi’s authenticated [`POST /search`](https://kagi.com/api/docs/openapi/search) and [`POST /extract`](https://kagi.com/api/docs/openapi/extract) endpoints. Requests may incur charges; do not send sensitive data without reviewing Kagi’s API terms. The plugin does not log or persist keys or responses. Hermes may cache results or retain them in session history.
 - Extract accepts HTTPS URLs and batches up to ten unique URLs per request. Input order is preserved. Missing or failed pages are reported separately, and a returned URL is never matched by list position. No summaries, deep crawl, or PDF-specific API calls.
 - The plugin does not retry or follow API redirects. Hermes still applies URL safety, caching, and truncation. If failed calls must stay with Kagi, disable Hermes’s keyless rescue with `hermes config set web.keyless_rescue false` (profile-wide).
+- Queries and individual URLs are capped at 8,192 UTF-8 bytes. The plugin requests uncompressed JSON and buffers at most 2 MiB for search or 8 MiB per extraction batch before decoding; it stops when a chunk would exceed the cap. It refuses compressed responses and JSON with duplicate object keys or more than 64 nested containers. One failed extraction batch does not discard other batches.
+- Each HTTP request uses a 12-second per-operation I/O timeout and a 20-second elapsed response budget checked after headers and between body reads. These are not a hard wall-clock kill switch: a blocking I/O operation can run past the budget before control returns. The budget applies per request, not to the entire multi-batch extraction.
 
 ## Develop
 
