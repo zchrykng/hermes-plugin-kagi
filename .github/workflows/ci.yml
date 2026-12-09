@@ -19,8 +19,7 @@ jobs:
         shell: bash
         working-directory: plugin
     env:
-      HERMES_SOURCE: ${{ github.workspace }}/hermes-source
-      PYTHONPATH: ''
+      PYTHONPATH: ${{ github.workspace }}/hermes-source
       PYTHONNOUSERSITE: '1'
     steps:
       - name: Check out plugin
@@ -33,7 +32,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: NousResearch/hermes-agent
-          ref: d923a5eb487a17c0a68801bba9ef0f56c81040a8
+          ref: 2e0157dd930767521e3f9ed1a7f61a7b59a0576d
           path: hermes-source
           persist-credentials: false
       - name: Set up Python

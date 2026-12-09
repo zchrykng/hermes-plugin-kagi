@@ -1,3 +1,5 @@
-# Only the YAML parser is needed by the pinned real Hermes loader/config imports.
-# Do not install Hermes production extras: these offline tests make no API calls.
+# Runtime dependencies exercised by the offline provider and Hermes dispatch tests.
 ruamel.yaml==0.19.1
+httpx==0.28.1
+python-dotenv==1.2.4
+packaging==26.4
